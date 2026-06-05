@@ -1,0 +1,9 @@
+fastapi>=0.115
+uvicorn[standard]>=0.34
+pydantic>=2.10
+pydantic-settings>=2.7
+supabase>=2.12
+apscheduler>=3.10,<4.0
+httpx>=0.28
+anthropic>=0.42
+python-dotenv>=1.1
