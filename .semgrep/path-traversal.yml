@@ -1,0 +1,231 @@
+# Règles maison PATH TRAVERSAL SHIELD (CWE-22/23/36), audit du 19/12/2026,
+# docs/AUDIT-PATH-TRAVERSAL-2026-12-19.md. Bloquantes en CI (job semgrep de ci.yml).
+# Une entrée de requête (paramètre de route ou de requête, corps, upload, argv) ne doit
+# jamais atteindre un chemin de fichier ou une clé Storage sans contrôle explicite.
+# Langages réels du dépôt : Python (FastAPI : backend/, services/) et TypeScript (Next.js : apps/web).
+# Aujourd'hui aucun sink fichier/Storage n'existe dans le code : les règles gardent l'avenir.
+# Fixtures : .semgrep/tests/. Dossiers scannés : apps/ backend/ services/ scripts/.
+rules:
+  - id: python-request-input-to-filesystem-path
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    paths:
+      exclude:
+        - 'tests/**'
+        - 'test_*.py'
+    message: >-
+      Entrée de requête utilisée dans un chemin de fichier local (CWE-22). Valider le
+      segment (nom sans séparateur, UUID) ou résoudre puis vérifier le préfixe avant usage.
+    metadata:
+      cwe: 'CWE-22: Improper Limitation of a Pathname to a Restricted Directory'
+      category: security
+    pattern-sources:
+      # Paramètres d'un handler FastAPI/Starlette décoré par une route.
+      - patterns:
+          - pattern-inside: |
+              @$APP.$METHOD(...)
+              def $F(..., $X, ...):
+                  ...
+          - pattern: $X
+          - focus-metavariable: $X
+      - patterns:
+          - pattern-inside: |
+              @$APP.$METHOD(...)
+              async def $F(..., $X, ...):
+                  ...
+          - pattern: $X
+          - focus-metavariable: $X
+      - pattern: request.query_params
+      - pattern: request.path_params
+      - pattern: await request.json()
+      - pattern: await request.form()
+      - pattern: $UPLOAD.filename
+      - pattern: sys.argv
+    pattern-sanitizers:
+      - pattern: secure_filename(...)
+      - pattern: safe_join(...)
+      - pattern: resolve_inside(...)
+      - pattern: assert_safe_segment(...)
+      - pattern: uuid.UUID(...)
+      - pattern: uuid.uuid4()
+      - pattern: os.path.basename(...)
+      - pattern: Path(...).name
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: open($P, ...)
+              - pattern: io.open($P, ...)
+              - pattern: Path(..., $P, ...)
+              - pattern: pathlib.Path(..., $P, ...)
+              - pattern: os.path.join(..., $P, ...)
+              - pattern: os.remove($P)
+              - pattern: os.unlink($P)
+              - pattern: os.makedirs($P, ...)
+              - pattern: os.listdir($P)
+              - pattern: shutil.copy($P, ...)
+              - pattern: shutil.move($P, ...)
+              - pattern: shutil.rmtree($P, ...)
+              - pattern: FileResponse($P, ...)
+              - pattern: send_file($P, ...)
+              - pattern: send_from_directory(..., $P, ...)
+          - focus-metavariable: $P
+
+  - id: ts-request-input-to-filesystem-path
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    paths:
+      exclude:
+        - '*.test.ts'
+        - '*.test.tsx'
+        - 'tests/**'
+    message: >-
+      Entrée de requête utilisée dans un chemin de fichier local (CWE-22). Passer par un
+      contrôle de segment (resolveInside, assertSafeSegment, UUID).
+    metadata:
+      cwe: 'CWE-22: Improper Limitation of a Pathname to a Restricted Directory'
+      category: security
+    pattern-sources: &sources
+      - patterns:
+          - pattern: $REQ.url
+          - pattern-not: import.meta.url
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|ctx\.request|context\.request|event\.request)$
+      - pattern: $URL.searchParams.get(...)
+      - pattern: $CTX.params
+      - pattern: $CTX.params.$P
+      - pattern: params.$P
+      - pattern: useParams()
+      - pattern: useSearchParams()
+      - pattern: await params
+      - pattern: (await params).$P
+      - patterns:
+          - pattern-either:
+              - pattern: await $REQ.json()
+              - pattern: await $REQ.formData()
+              - pattern: await $REQ.text()
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(req|request|ctx\.request|context\.request|event\.request)$
+      - pattern: $FORM.get(...)
+      - pattern: process.argv
+    pattern-sanitizers: &sanitizers
+      - pattern: resolveInside(...)
+      - pattern: assertSafeSegment(...)
+      - pattern: buildObjectKey(...)
+      - pattern: safeFileName(...)
+      - pattern: isUuidParam(...)
+      - pattern: randomUUID()
+      - pattern: crypto.randomUUID()
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: isUuidParam($X)
+              - pattern: isSafeSegment($X)
+              - pattern: assertSafeSegment($X)
+              - pattern: $SCHEMA.safeParse($X)
+          - focus-metavariable: $X
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $FS.readFile($P, ...)
+              - pattern: $FS.readFileSync($P, ...)
+              - pattern: $FS.writeFile($P, ...)
+              - pattern: $FS.writeFileSync($P, ...)
+              - pattern: $FS.createReadStream($P, ...)
+              - pattern: $FS.createWriteStream($P, ...)
+              - pattern: $FS.unlink($P, ...)
+              - pattern: $FS.rm($P, ...)
+              - pattern: $FS.readdir($P, ...)
+              - pattern: $FS.open($P, ...)
+          - metavariable-regex:
+              metavariable: $FS
+              regex: ^(fs|fsp|promises|fs\.promises)$
+          - focus-metavariable: $P
+      - patterns:
+          - pattern-either:
+              - pattern: readFile($P, ...)
+              - pattern: writeFile($P, ...)
+              - pattern: readFileSync($P, ...)
+              - pattern: createReadStream($P, ...)
+              - pattern: unlink($P, ...)
+              - pattern: path.join(..., $P, ...)
+              - pattern: path.resolve(..., $P, ...)
+              - pattern: join(..., $P, ...)
+          - focus-metavariable: $P
+
+  - id: ts-request-input-to-storage-object-key
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    paths:
+      exclude:
+        - '*.test.ts'
+        - '*.test.tsx'
+        - 'tests/**'
+    message: >-
+      Entrée de requête utilisée comme clé d'objet Supabase Storage (CWE-22). Construire la
+      clé côté serveur (UUID, segment validé, nom assaini) ou la lire en base.
+    metadata:
+      cwe: 'CWE-22: Improper Limitation of a Pathname to a Restricted Directory'
+      category: security
+    pattern-sources: *sources
+    pattern-sanitizers: *sanitizers
+    pattern-sinks:
+      - patterns:
+          - pattern: $S.storage.from($B).$M($P, ...)
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(upload|download|remove|move|copy|createSignedUrl|createSignedUploadUrl|getPublicUrl|update|uploadToSignedUrl)$
+          - focus-metavariable: $P
+
+  - id: python-request-input-to-storage-object-key
+    mode: taint
+    languages: [python]
+    severity: ERROR
+    paths:
+      exclude:
+        - 'tests/**'
+        - 'test_*.py'
+    message: >-
+      Entrée de requête utilisée comme clé d'objet Supabase Storage (CWE-22). Construire la
+      clé côté serveur (UUID, segment validé) ou la lire en base.
+    metadata:
+      cwe: 'CWE-22: Improper Limitation of a Pathname to a Restricted Directory'
+      category: security
+    pattern-sources:
+      - patterns:
+          - pattern-inside: |
+              @$APP.$METHOD(...)
+              def $F(..., $X, ...):
+                  ...
+          - pattern: $X
+          - focus-metavariable: $X
+      - patterns:
+          - pattern-inside: |
+              @$APP.$METHOD(...)
+              async def $F(..., $X, ...):
+                  ...
+          - pattern: $X
+          - focus-metavariable: $X
+      - pattern: request.query_params
+      - pattern: await request.json()
+      - pattern: $UPLOAD.filename
+    pattern-sanitizers:
+      - pattern: uuid.UUID(...)
+      - pattern: uuid.uuid4()
+      - pattern: assert_safe_segment(...)
+      - pattern: build_object_key(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $S.storage.from_($B).upload($P, ...)
+              - pattern: $S.storage.from_($B).download($P, ...)
+              - pattern: $S.storage.from_($B).remove($P, ...)
+              - pattern: $S.storage.from_($B).move($P, ...)
+              - pattern: $S.storage.from_($B).copy($P, ...)
+              - pattern: $S.storage.from_($B).create_signed_url($P, ...)
+              - pattern: $S.storage.from_($B).get_public_url($P, ...)
+          - focus-metavariable: $P
